@@ -312,6 +312,27 @@
         ]
     },
     {
+        "uuid": "86D0622A-FD1C-44F9-B896-7AC87148A080",
+        "title": "Cookie notice supplemental resources",
+        "desc": "EasyList Cookie Resource Replacements",
+        "langs": [],
+        "platforms": ["ANDROID", "LINUX", "MAC", "WINDOWS"],
+        "default_enabled": true,
+        "permission_mask": 1,
+        "list_text_component": {
+            "component_id": "kngnhekncocklpapdojnmkldddmkfkcb",
+            "base64_public_key": "MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAry7QYnWtLM/q7/lpqRM3e4Yj6AJgbqFAq/9VihFntI+JDlHL+XHE3/f8VIt7PxYtcuDAQ7e5tZwYD9FHSEJbQRx36b/wBs5VeuFdh8gO5WsdLEoYgugmh5MGOeP3nv522S39X1i4Vym3zD7F1ZSsGtWiRR7zo/VHj5htSXjlzd3VYSLYWDvTRkwtTeFUqfXjU21/+caMM7gW+mYhH6zqOqpU2IN6aoFGvpjg9xGZpBTFYU26jJJb4nVKntYTh+Sz85ob46/1SZL1R7hszLjFncsRSDBtlRXHzfETblxfVtvx86FTqs4SHHNv90fb3VMOwYH53Wdc5yJcKw3e85nB824Cs8GsFeYCJwHjPIImdXwj9gbRS/VjncBQxSCpfvfGygK2rIabmYR2kkWOULpH6RjSz1sM+TYPe7a7LNfuiA+ZaB8ANprV70Phu4B0FYBbhKiohfgoZxk6QBLJ5rzR1nBNOM8Qjel1udc/sZ3dkCZJQummTG2s677SZPrCiW4+jJ3D1lmK4O3Nek4ZnYEVMKPCps/ce+4ZraZRtpn+O+V8HxNSUYbZY9m4aE4mgThvRX6spUhmVvRXbRpJgjd7FlfMWRoxhQL3qJ58Ww6mF324hFL5ja6GPpSXtOgwwOCGGGCwhlAcaYnRaKEzcz8eBgKqwqGdeEvDWFcVdfRhrS8CAwEAAQ=="
+        },
+        "sources": [
+            {
+                "url": "https://raw.githubusercontent.com/brave/adblock-lists/refs/heads/master/brave-lists/brave-elc-resources.txt",
+                "title": "EasyList-Cookie",
+                "format": "Standard",
+                "support_url": "https://forums.lanik.us/"
+            }
+        ]
+    },
+    {
         "uuid": "9683A6F7-009D-46D9-AD66-E9CBCBDF06FB",
         "title": "Brave cookie notice blocker exceptions",
         "desc": "Default filters that enable cookie consent screens in limited cases",
