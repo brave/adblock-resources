@@ -35,7 +35,7 @@
             return;
         }
     }
-    const ourTwitchAdSolutionsVersion = 55;// Used to prevent conflicts with outdated versions of the scripts
+    const ourTwitchAdSolutionsVersion = 82;// Used to prevent conflicts with outdated versions of the scripts
     console.log('[AD DEBUG] TwitchAdSolutions video-swap-new v' + ourTwitchAdSolutionsVersion + ' loading');
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: video-swap-new v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -52,9 +52,12 @@
         // (-ad, -mid, -pod, etc.) without requiring an exact -ad suffix. Twitch-
         // prefixed so we don't re-introduce the PR #120 false-positive from bare
         // 'stitched' substring match.
-        scope.AD_SIGNIFIERS = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched', 'EXT-X-DATERANGE:CLASS="twitch-maf-ad"', 'EXT-X-DATERANGE:CLASS="twitch-trigger"'];
+        scope.AD_SIGNIFIERS = ['stitched-ad', 'EXT-X-CUE-OUT', 'twitch-stitched'];
         // Confirmed session/source metadata, never ad markers — filter from candidate log.
-        scope.KNOWN_NON_AD_SIGNIFIERS = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment'];
+        // maf-ad/trigger joined them in v68.5.44: both appear outside ad breaks (trigger on
+        // every poll of 4,664 measured), and both were dead signifiers that would have fired
+        // on everything if Twitch ever put CLASS= before ID=.
+        scope.KNOWN_NON_AD_SIGNIFIERS = ['twitch-session', 'twitch-stream-source', 'twitch-ad-quartile', 'twitch-assignment', 'twitch-maf-ad', 'twitch-trigger'];
         scope.AD_SEGMENT_URL_PATTERNS = ['/adsquared/', '/_404/', '/processing'];
         // Precompiled regexes shared across the stripAdSegments hot path. Declared
         // here (serialized into the worker blob with declareOptions) so literals
@@ -79,6 +82,7 @@
         scope.ReloadCooldownSeconds = 30;// Minimum seconds between reloads — breaks CSAI cascades triggered by reload
         scope.EarlyReloadPollThreshold = 5;// All-stripped polls before early reload (~2s each, so 5 = ~10s; 0 = disable)
         scope.PinBackupPlayerType = false;// If true, remember which backup player type worked and try it first on next ad break
+        scope.DisableBackupSearch = false;// twitchAdSolutions_disableBackupSearch='true': never search for a backup stream, strip ads only
         scope.StreamInfoMaxAgeMs = 30 * 60 * 1000;
     }
     function createStreamInfo(channelName, usherParams) {
@@ -86,6 +90,7 @@
             ChannelName: channelName,
             LastSeenAt: Date.now(),
             UsherParams: usherParams,
+            BackupEncodingsUrl: null,// usher URL the backup master came from — the base for resolving its relative URIs
             Urls: new Map(),
             RequestedAds: new Set(),
             Encodings: null,
@@ -97,11 +102,16 @@
             HasConfirmedAdAttrs: false,
             HasLoggedAdAttributes: false,
             HasLoggedUnknownSignifiers: false,
+            HasLoggedCsaiFastPath: false,
+            HasLoggedCsaiToSsaiTransition: false,
+            LastAdCachePruneAt: 0,
+            LoggedAdCacheSize1k: false,
             IsMovingOffBackupEncodings: false,
             IsMidroll: false,
             IsStrippingAdSegments: false,
             NumStrippedAdSegments: 0,
             RecoverySegments: [],
+            RecoverySegmentsAt: 0,// when RecoverySegments was last filled; an older cache is never replayed
             RecoveryStartSeq: undefined,
             CleanPlaylistCount: 0,
             PendingAdEndAt: 0,
@@ -126,9 +136,21 @@
     }
     function pruneStreamInfos() {
         const now = Date.now();
+        // Never the most recently seen stream. A paused player stops polling, so LastSeenAt stops
+        // moving; after 30 minutes paused this deleted the registration of the stream still on
+        // screen, and on resume Twitch can keep fetching the same variant without a new master,
+        // so its playlists -- ads included -- went through unprocessed. Older channels still
+        // expire. (xBandaku/TwitchAdSolutions 5b3554f.)
+        let newest = null;
+        for (const channelName in StreamInfos) {
+            const candidate = StreamInfos[channelName];
+            if (candidate && candidate.LastSeenAt && (!newest || candidate.LastSeenAt >= newest.LastSeenAt)) {
+                newest = candidate;
+            }
+        }
         for (const channelName in StreamInfos) {
             const streamInfo = StreamInfos[channelName];
-            if (!streamInfo || !streamInfo.LastSeenAt || (now - streamInfo.LastSeenAt) > StreamInfoMaxAgeMs) {
+            if (!streamInfo || !streamInfo.LastSeenAt || (streamInfo !== newest && (now - streamInfo.LastSeenAt) > StreamInfoMaxAgeMs)) {
                 if (streamInfo && streamInfo.Urls) {
                     streamInfo.Urls.forEach((_, url) => { delete StreamInfosByUrl[url]; });
                 }
@@ -137,6 +159,25 @@
         }
     }
     const loggedCsaiTypes = new Set();
+    const CsaiAdHost = /(^|\.)edge\.ads\.twitch\.tv$/;
+    const CsaiAdHostHint = /edge\.ads\.twitch\.tv/i;// Pre-filter for csaiAdRequestUrl; see there.
+    // Host-exact, never a substring: 'https://example.com/t?r=edge.ads.twitch.tv' is not an ad
+    // request. Returns the normalised URL so the bp= type test runs on a string even when the
+    // caller passed a Request or a URL, which also lets the XHR hook drop its typeof gate.
+    function csaiAdRequestUrl(url) {
+        let raw = '';
+        if (typeof url === 'string') { raw = url; }
+        else if (typeof URL !== 'undefined' && url instanceof URL) { raw = url.href; }
+        else if (typeof Request !== 'undefined' && url instanceof Request) { raw = url.url; }
+        // Cheap necessary condition before the parse (cf. gqlHostHint): the hostname can only
+        // end with the ad host if the URL contains it. new URL() is ~229x dearer than this test
+        // and the hook runs on every fetch. Case-insensitive: EDGE.ADS.TWITCH.TV is valid.
+        if (!raw || !CsaiAdHostHint.test(raw)) { return ''; }
+        try {
+            const parsed = new URL(raw, document.location.href);
+            return CsaiAdHost.test(parsed.hostname.toLowerCase()) ? parsed.href : '';
+        } catch { return ''; }
+    }
     let twitchPlayerAndState = null;
     let localStorageHookFailed = false;
     let lastReloadTimestamp = 0;
@@ -247,6 +288,8 @@
                     ${hasAdTags.toString()}
                     ${getMatchedAdSignifiers.toString()}
                     ${stripAdSegments.toString()}
+                    ${fetchWithTimeout.toString()}
+                    ${removeClientSideAdSlotMarkers.toString()}
                     ${processM3U8.toString()}
                     ${hookWorkerFetch.toString()}
                     ${declareOptions.toString()}
@@ -258,6 +301,7 @@
                     ${getWasmWorkerJs.toString()}
                     ${getServerTimeFromM3u8.toString()}
                     ${replaceServerTimeInM3u8.toString()}
+                    ${absolutizePlaylistUris.toString()}
                     ${getStreamUrlForResolution.toString()}
                     ${updateAdblockBannerForStream.toString()}
                     ${pruneStreamInfos.toString()}
@@ -271,10 +315,11 @@
                     ReloadCooldownSeconds = ${ReloadCooldownSeconds};
                     EarlyReloadPollThreshold = ${EarlyReloadPollThreshold};
                     PinBackupPlayerType = ${PinBackupPlayerType};
-                    OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = '${OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE}';
-                    gql_device_id = ${gql_device_id ? "'" + gql_device_id + "'" : null};
-                    AuthorizationHeader = ${AuthorizationHeader ? "'" + AuthorizationHeader + "'" : undefined};
-                    ClientIntegrityHeader = ${ClientIntegrityHeader ? "'" + ClientIntegrityHeader + "'" : null};
+                    DisableBackupSearch = ${DisableBackupSearch};
+                    OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = ${JSON.stringify(OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE)};
+                    gql_device_id = ${gql_device_id ? JSON.stringify(gql_device_id) : null};
+                    AuthorizationHeader = ${AuthorizationHeader ? JSON.stringify(AuthorizationHeader) : undefined};
+                    ClientIntegrityHeader = ${ClientIntegrityHeader ? JSON.stringify(ClientIntegrityHeader) : null};
                     self.addEventListener('message', function(e) {
                         if (e.data.key == 'UboUpdateDeviceId') {
                             gql_device_id = e.data.value;
@@ -295,7 +340,13 @@
                                     // Response constructor only takes status/statusText/headers — url/redirected/type
                                     // must be defined on the instance. IVS WASM validates these (Spade/tracking
                                     // requests) and throws NetworkError if they're missing — TTV-AB v6.3.5 fix.
-                                    const response = new Response(responseData.body, {
+                                    // A null-body status (101/204/205/304) paired with a non-null body
+                                    // makes the Response constructor throw — and a 304/204 relayed here
+                                    // carries an empty-string ('') body (not null), which would throw and
+                                    // hang the relayed fetch. Drop the body for those statuses.
+                                    // Mirrors GosuDRM/TTV-AB v9.7.1 / v9.9.0.
+                                    const _nullBodyStatus = responseData.status === 101 || responseData.status === 204 || responseData.status === 205 || responseData.status === 304;
+                                    const response = new Response(_nullBodyStatus ? null : responseData.body, {
                                         status: responseData.status,
                                         statusText: responseData.statusText,
                                         headers: responseData.headers
@@ -456,15 +507,29 @@
                 playerTypes.unshift(streamInfo.PinnedBackupPlayerType);
             }
         }
+        if (streamInfo.BackupEncodings && !streamInfo.BackupEncodings.includes(url)) {
+            // Local catch as well as the timeout: this sits outside the search loop's try, and the
+            // caller chain (processM3U8 -> processAfter) has none either, so a throw would leave the
+            // m3u8 Promise unsettled. Falling through to the search below is the right answer for a
+            // cached backup that will not answer.
+            try {
+                const streamM3u8Url = getStreamUrlForResolution(streamInfo.BackupEncodings, resolutionInfo);
+                const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Cached backup variant fetch');
+                if (streamM3u8Response.status === 200) {
+                    return absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
+                }
+            } catch {}
+        }
+        // After the cached-backup shortcut, not before it: the search stops at the first clean
+        // type, so when that is the last one tried every type has a status, and an early return
+        // here served the ad playlist for the rest of the break instead of the cached backup.
         if (streamInfo.BackupEncodingsStatus.size >= playerTypes.length) {
             return textStr;
         }
-        if (streamInfo.BackupEncodings && !streamInfo.BackupEncodings.includes(url)) {
-            const streamM3u8Url = getStreamUrlForResolution(streamInfo.BackupEncodings, resolutionInfo);
-            const streamM3u8Response = await realFetch(streamM3u8Url);
-            if (streamM3u8Response.status === 200) {
-                return await streamM3u8Response.text();
-            }
+        // Opt-out: no search, and so no player reload after one either. The cached shortcut above
+        // never applies when this is on, since no backup is ever stored.
+        if (DisableBackupSearch) {
+            return textStr;
         }
         const backupSearchStart = Date.now();
         let backupPlayerTypeInfo = '';
@@ -503,7 +568,7 @@
                         const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
                         urlInfo.searchParams.set('sig', spat.signature);
                         urlInfo.searchParams.set('token', spat.value);
-                        const encodingsM3u8Response = await realFetch(urlInfo.href);
+                        const encodingsM3u8Response = await fetchWithTimeout(realFetch, urlInfo.href, 8000, 'Usher backup fetch (' + playerType + ')');
                         if (encodingsM3u8Response != null && encodingsM3u8Response.status !== 200) {
                             console.log('[AD DEBUG] Usher HTTP ' + encodingsM3u8Response.status + ' for ' + playerType);
                         }
@@ -512,9 +577,9 @@
                             streamInfo.LoggedTokenFailureStreak = false;
                             let encodingsM3u8 = await encodingsM3u8Response.text();
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, resolutionInfo);
-                            const streamM3u8Response = await realFetch(streamM3u8Url);
+                            const streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Backup variant fetch (' + playerType + ')');
                             if (streamM3u8Response.status === 200) {
-                                const backTextStr = await streamM3u8Response.text();
+                                const backTextStr = absolutizePlaylistUris(await streamM3u8Response.text(), streamM3u8Url);
                                 if ((!hasAdTags(backTextStr) && (SimulatedAdsDepth == 0 || i >= SimulatedAdsDepth - 1)) || i >= playerTypes.length - 1) {
                                     result = backTextStr;
                                     backupPlayerTypeInfo = ' (' + playerType + ')';
@@ -531,7 +596,20 @@
                                             if (normalLines[j].startsWith('#EXT-X-STREAM-INF')) {
                                                 const resSettings = parseAttributes(normalLines[j].substring(normalLines[j].indexOf(':') + 1));
                                                 const lowResUrl = getStreamUrlForResolution(encodingsM3u8, streamInfo.Urls.get(normalLines[j + 1].trimEnd()));
-                                                const lowResInf = encodingsM3u8.match(new RegExp(`^.*(?=\n.*${lowResUrl})`, 'm'))?.[0];
+                                                // Was a RegExp interpolating lowResUrl, which comes from the remote
+                                                // master: a URL's '.', '?' and '+' are metacharacters, and a '(' would
+                                                // have thrown out of the worker. Scanned, not escaped, because onFoundAd
+                                                // is serialized into the blob and a helper would need registering there.
+                                                let lowResInf = null;
+                                                if (typeof lowResUrl === 'string' && lowResUrl) {
+                                                    const encodingsLines = encodingsM3u8.split(/\r?\n/);
+                                                    for (let k = 1; k < encodingsLines.length; k++) {
+                                                        if (encodingsLines[k].includes(lowResUrl)) {
+                                                            lowResInf = encodingsLines[k - 1];
+                                                            break;
+                                                        }
+                                                    }
+                                                }
                                                 if (!lowResInf) continue;
                                                 const lowResSettings = parseAttributes(lowResInf.substring(lowResInf.indexOf(':') + 1));
                                                 const codecsKey = 'CODECS';
@@ -550,6 +628,7 @@
                                         encodingsM3u8 = normalLines.join('\n');
                                     }
                                     streamInfo.BackupEncodings = encodingsM3u8;
+                                    streamInfo.BackupEncodingsUrl = urlInfo.href;
                                     setStreamInfoUrls(streamInfo, encodingsM3u8);
                                 }
                             }
@@ -629,7 +708,7 @@
                 inCueOut = false;
             }
             // Remove tracking urls which appear in the overlay UI
-            lines[i] = line.replaceAll(TWITCH_AD_URL_REWRITE_REGEX, `$1${newAdUrl}$2`);
+            if (line.includes('X-TV-TWITCH-AD')) { lines[i] = line.replaceAll(TWITCH_AD_URL_REWRITE_REGEX, `$1${newAdUrl}$2`); }
             if (i < lines.length - 1 && line.startsWith('#EXTINF') && (!line.includes(',live') || stripAllSegments || AllSegmentsAreAdSegments || inCueOut)) {
                 const segmentUrl = lines[i + 1];
                 if (!AdSegmentCache.has(segmentUrl)) {
@@ -699,6 +778,7 @@
         // so the player accepts injected recovery segments as the correct position in the stream)
         if (liveSegments.length > 0) {
             streamInfo.RecoverySegments = liveSegments.slice(-6);
+            streamInfo.RecoverySegmentsAt = Date.now();
             const seq = parseInt((textStr.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1]);
             if (!isNaN(seq)) {
                 streamInfo.RecoveryStartSeq = seq + Math.max(0, liveSegments.length - streamInfo.RecoverySegments.length);
@@ -728,6 +808,18 @@
                 return streamInfo.LastCleanNativeM3U8;
             }
             // Fallback: per-segment recovery cache (existing behavior)
+            // Never replay a stale cache. This script strips every playlist it serves, so the cache
+            // refills on every clean poll and is seconds old when a break starts; the bound only caps
+            // one long all-ad stretch. (vaft strips ad polls alone, so its cache could be hours old:
+            // 403 per segment, Error #2000.) 30s is the fork's field-tested bound. An unstamped cache (0) counts as stale. With nothing
+            // left the cache reads as thin, which brings the early reload forward -- the right
+            // response when there is nothing valid to replay. (xBandaku/TwitchAdSolutions 4ed37b8.)
+            const recoveryAgeMs = Date.now() - (streamInfo.RecoverySegmentsAt || 0);
+            if (streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0 && recoveryAgeMs > 30000) {
+                console.log('[AD DEBUG] Recovery segments are ' + Math.round(recoveryAgeMs / 1000) + 's old — not replaying them (segments that old no longer load)');
+                streamInfo.RecoverySegments = [];
+                streamInfo.RecoveryStartSeq = undefined;
+            }
             if (streamInfo.RecoverySegments && streamInfo.RecoverySegments.length > 0) {
                 console.log('[AD DEBUG] All segments stripped — restoring ' + streamInfo.RecoverySegments.length + ' recovery segments');
                 if (streamInfo.RecoveryStartSeq !== undefined) {
@@ -782,7 +874,7 @@
         }
         if (!streamInfo.HasCheckedUnknownTags) {
             streamInfo.HasCheckedUnknownTags = true;
-            const unknownAdTags = textStr.match(/#EXT[^:\n]*(?:ad|cue|scte|sponsor)[^:\n]*/gi);
+            const unknownAdTags = textStr.match(/#EXT[^:\n]*(?:ad|cue|scte|sponsor)[^:\n]{0,}/gi);
             if (unknownAdTags) {
                 const unknown = unknownAdTags.filter(t => !AD_SIGNIFIERS.some(s => s && t.includes(s)));
                 if (unknown.length > 0) {
@@ -805,8 +897,13 @@
         }
         if (streamInfo.BackupEncodings) {
             const streamM3u8Url = streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0];
-            const streamM3u8Response = await realFetch(streamM3u8Url);
-            if (streamM3u8Response.status == 200) {
+            // Timeout, and null rather than a throw on failure: this ad-end poll runs on every
+            // playlist refresh while a backup is serving, outside any catch and with none in the
+            // caller chain — a hung fetch would block break-end detection and leave the stream on
+            // the backup. Skipping one poll is harmless; the next refresh retries in ~2s.
+            let streamM3u8Response = null;
+            try { streamM3u8Response = await fetchWithTimeout(realFetch, streamM3u8Url, 8000, 'Ad-end main-stream poll'); } catch {}
+            if (streamM3u8Response && streamM3u8Response.status == 200) {
                 const streamM3u8 = await streamM3u8Response.text();
                 if (streamM3u8 != null) {
                     if (!hasAdTags(streamM3u8) && SimulatedAdsDepth == 0) {
@@ -853,6 +950,7 @@
                             streamInfo.EarlyReloadTriggered = false;
                             streamInfo.IsMovingOffBackupEncodings = true;
                             streamInfo.BackupEncodings = null;
+                            streamInfo.BackupEncodingsUrl = null;
                             streamInfo.BackupEncodingsStatus?.clear?.();
                             streamInfo.BackupEncodingsPlayerTypeIndex = -1;
                             streamInfo.CleanPlaylistCount = 0;
@@ -931,6 +1029,16 @@
     function hookWorkerFetch() {
         console.log('[AD DEBUG] hookWorkerFetch (video-swap-new)');
         const realFetch = fetch;
+        // A throw while processing a playlist serves it unmodified instead of hanging the request.
+        let playlistProcessingFailures = 0;
+        const servePlaylistUnmodified = function(err, response, resolve, reject) {
+            if (err && err.name === 'AbortError') { reject(err); return; }// the player aborted: not a processing failure
+            playlistProcessingFailures++;
+            if (playlistProcessingFailures === 1 || playlistProcessingFailures % 30 === 0) {
+                console.log('[AD DEBUG] Playlist processing failed, served it unmodified so playback continues: ' + (err && err.message ? err.message : err) + ' | ' + playlistProcessingFailures + ' this session');
+            }
+            resolve(response);
+        };
         fetch = async function(url, options) {
             if (typeof url === 'string') {
                 if (AdSegmentCache.has(url)) {
@@ -947,7 +1055,7 @@
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
                             if (response.status === 200) {
-                                const str = await processM3U8(url, await response.text(), realFetch);
+                                const str = removeClientSideAdSlotMarkers(await processM3U8(url, await response.text(), realFetch));
                                 resolve(new Response(str, {
                                     status: response.status,
                                     statusText: response.statusText,
@@ -958,7 +1066,9 @@
                             }
                         };
                         realFetch(url, options).then(function(response) {
-                            processAfter(response);
+                            return processAfter(response.clone())['catch'](function(err) {
+                                servePlaylistUnmodified(err, response, resolve, reject);
+                            });
                         })['catch'](function(err) {
                             const errMsg = String(err?.message || err);
                             if (err?.name !== 'AbortError' && !/cancel|abort/i.test(errMsg)) console.log('fetch hook err ' + err);
@@ -979,9 +1089,25 @@
                         // - First m3u8 request is the m3u8 with the video encodings (360p,480p,720p,etc).
                         // - Second m3u8 request is the m3u8 for the given encoding obtained in the first request. At this point we will know if there's ads.
                         let streamInfo = StreamInfos[channelName];
-                        if (streamInfo != null && streamInfo.Encodings != null && (await realFetch(streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0])).status !== 200) {
-                            // The cached encodings are dead (the stream probably restarted)
-                            streamInfo = null;
+                        if (streamInfo != null && streamInfo.Encodings != null) {
+                            // Timeout AND a local catch: this probe runs on every master-playlist
+                            // request inside a Promise executor with no catch, so an unhandled
+                            // rejection would hang the player's m3u8 fetch instead of failing it.
+                            // A timeout is treated as the non-200 it replaces.
+                            let cachedEncodingsAlive = false;
+                            try {
+                                const probeUrl = streamInfo.Encodings.match(/^https:.*\.m3u8$/m)?.[0];
+                                const probeResponse = await fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe');
+                                cachedEncodingsAlive = probeResponse.status === 200;
+                                // Only the status is wanted, so release the body stream rather than leave a full
+                                // master playlist unconsumed on every master request — an unread body is held
+                                // until GC and keeps its connection from being reused.
+                                try { probeResponse.body?.cancel()?.catch?.(() => {}); } catch {}
+                            } catch {}
+                            if (!cachedEncodingsAlive) {
+                                // The cached encodings are dead (the stream probably restarted)
+                                streamInfo = null;
+                            }
                         }
                         let serverTime = null;
                         if (streamInfo == null || streamInfo.Encodings == null) {
@@ -993,13 +1119,18 @@
                                 setStreamInfoUrls(streamInfo, encodingsM3u8);
                                 serverTime = getServerTimeFromM3u8(encodingsM3u8);
                                 const resolutionInfo = streamInfo.Urls.values().next().value;
-                                const streamM3u8Response = await realFetch(resolutionInfo.Url);
-                                if (streamM3u8Response.status == 200) {
+                                // Timeout, null on failure: same uncaught Promise executor as the
+                                // probe above. With no response there is nothing to hand back, so a
+                                // timeout falls through to the normal resolve below instead of the
+                                // pass-through, which still needs a real response to pass through.
+                                let streamM3u8Response = null;
+                                try { streamM3u8Response = await fetchWithTimeout(realFetch, resolutionInfo.Url, 8000, 'Session-setup variant probe'); } catch {}
+                                if (streamM3u8Response && streamM3u8Response.status == 200) {
                                     const streamM3u8 = await streamM3u8Response.text();
                                     if (hasAdTags(streamM3u8) || SimulatedAdsDepth > 0) {
                                         await onFoundAd(streamInfo, streamM3u8, false, realFetch, resolutionInfo.Url, resolutionInfo);
                                     }
-                                } else {
+                                } else if (streamM3u8Response) {
                                     resolve(streamM3u8Response);
                                     return;
                                 }
@@ -1012,10 +1143,20 @@
                             const encodingsM3u8Response = await realFetch(url, options);
                             if (encodingsM3u8Response != null && encodingsM3u8Response.status === 200) {
                                 serverTime = getServerTimeFromM3u8(await encodingsM3u8Response.text());
+                            } else if (encodingsM3u8Response != null) {
+                                // Twitch refused this master (offline, subscriber-only, region): pass that on
+                                // rather than serve the cached master as a 200 the player keeps playing from.
+                                resolve(encodingsM3u8Response);
+                                return;
                             }
                         }
                         streamInfo.IsMovingOffBackupEncodings = false;
-                        resolve(new Response(replaceServerTimeInM3u8(streamInfo.BackupEncodings ? streamInfo.BackupEncodings : streamInfo.Encodings, serverTime)));
+                        const servedMaster = streamInfo.BackupEncodings ? streamInfo.BackupEncodings : streamInfo.Encodings;
+                        // Only the BACKUP master is foreign. The primary's own master is resolved
+                        // by the player against this very request, so rewriting it could only
+                        // introduce a difference — passing '' makes the helper a no-op there.
+                        const servedBase = streamInfo.BackupEncodings ? (streamInfo.BackupEncodingsUrl || '') : '';
+                        resolve(new Response(replaceServerTimeInM3u8(absolutizePlaylistUris(servedMaster, servedBase), serverTime)));
                     });
                 }
             }
@@ -1036,7 +1177,110 @@
         }
         return newServerTime ? encodingsM3u8.replace(/(SERVER-TIME=")[0-9.]+"/, `SERVER-TIME="${newServerTime}"`) : encodingsM3u8;
     }
+    // Twitch cues the ad format that shrinks the stream into a corner beside a blank ad area
+    // from a #EXT-X-DATERANGE with CLASS="twitch-maf-ad" in the live media playlist. We already
+    // list that marker in AD_SIGNIFIERS, so the break is detected either way — but the line also
+    // reaches Twitch's player, which shrinks the stream for the ad's duration even though the ad
+    // video itself is blocked. Drop just those lines from the media playlist handed back.
+    // Detection is unaffected: hasAdTags() runs on the fetched text inside processM3U8, before
+    // this. Mirrors GosuDRM/TTV-AB 28.0.0 (GosuDRM/TTV-AB#108).
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    // AbortController timeout for the worker's own m3u8 fetches. Without one they fall back to the
+    // browser default, which for fetch() is effectively unbounded, so a single hung Twitch response
+    // blocks the backup-search iteration and with it the whole ad break. 8s mirrors TTV-AB 23.0.2
+    // ("give up on a backup source that does not answer within 8 seconds, cancel its requests, and
+    // check the next source"). The abort surfaces as an AbortError, which the call sites' existing
+    // catch paths already handle as a failed source and move past.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    async function fetchWithTimeout(realFetch, url, timeoutMs, label) {
+        // Explicit, rather than letting fetch() resolve the string "undefined" against the origin:
+        // both call sites below derive their URL from a regex match or a lookup that can come back empty.
+        if (!url) { throw new Error(label + ': no URL to fetch'); }
+        const controller = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => { timedOut = true; try { controller.abort(); } catch {} }, timeoutMs);
+        try {
+            return await realFetch(url, { signal: controller.signal });
+        } catch (err) {
+            if (timedOut) {
+                console.log('[AD DEBUG] ' + label + ' timed out after ' + (timeoutMs / 1000) + 's — abandoning this source');
+            }
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    function removeClientSideAdSlotMarkers(textStr) {
+        if (typeof textStr !== 'string' || !textStr.includes('twitch-maf-ad')) { return textStr; }
+        // Media playlists only. A master playlist carries STREAM-INF and no EXTINF, and its
+        // DATERANGE lines (session metadata) must survive untouched.
+        if (!textStr.includes('#EXTINF:') || textStr.includes('#EXT-X-STREAM-INF')) { return textStr; }
+        let removed = 0;
+        const out = textStr.replace(/^#EXT-X-DATERANGE:[^\r\n]*(?:\r?\n|$)/gm, (line) => {
+            if (line.indexOf('CLASS="twitch-maf-ad"') === -1) { return line; }
+            removed++;
+            return '';
+        });
+        if (removed > 0) {
+            // First, then every 50th, with the running total — the same shape as
+            // countCsaiRequest. This replaces a once-per-30s dedupe written on the assumption
+            // that the marker only appears for an ad slot's duration. Field logs (2026-12-01)
+            // show it present on playlists for minutes at a time, including well outside any
+            // detected break, so a time-based window produced an unbounded two-lines-a-minute
+            // trickle while hiding the only interesting number: how many there actually are.
+            // Function property, not an outer-scope variable — this runs in the worker.
+            const before = removeClientSideAdSlotMarkers.count || 0;
+            const total = (removeClientSideAdSlotMarkers.count = before + removed);
+            if (before === 0 || Math.floor(before / 50) !== Math.floor(total / 50)) {
+                console.log('[AD DEBUG] Removed ' + removed + ' twitch-maf-ad DATERANGE marker(s) from the media playlist — stops Twitch shrinking the stream into a corner beside a blank ad area | ' + total + ' removed this session');
+            }
+        }
+        return out;
+    }
+    // A backup playlist belongs to a DIFFERENT session: when its text is handed to the player as
+    // the response to the player's own media-playlist request, any relative URI in it resolves
+    // against that original request's base — the wrong host and path — and the segments silently
+    // 404. Twitch currently serves absolute segment URLs, so this is latent rather than live, but
+    // #EXT-X-MAP on fragmented-MP4 renditions is exactly where a relative URI would appear.
+    // Mirrors chardido/twizen-adblock (absolute()/absMap()), including the guard that matters:
+    // anything that already carries a scheme is returned as the SAME STRING, never re-parsed.
+    // new URL(absolute).href can normalise percent-encoding, and Twitch segment URLs carry long
+    // signed tokens, so re-encoding a working URL would be the one way this could break playback.
+    // Serialized into the worker blob — must not reference outer-scope variables.
+    function absolutizePlaylistUris(textStr, baseUrl) {
+        if (typeof textStr !== 'string' || !textStr || typeof baseUrl !== 'string' || !baseUrl) { return textStr; }
+        const hasScheme = /^[a-z][a-z0-9+.-]*:/i;
+        const resolve = (uri) => {
+            if (!uri || hasScheme.test(uri)) { return uri; }
+            try { return new URL(uri, baseUrl).href; } catch { return uri; }
+        };
+        let rewritten = 0;
+        const lines = textStr.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (!line) { continue; }
+            if (line.charCodeAt(0) === 35) { // '#'
+                // Attribute URIs: EXT-X-MAP, EXT-X-PART, EXT-X-PRELOAD-HINT, EXT-X-KEY.
+                if (line.indexOf('URI="') === -1) { continue; }
+                const next = line.replace(/URI="([^"]*)"/, (m, uri) => {
+                    const abs = resolve(uri);
+                    return abs === uri ? m : 'URI="' + abs + '"';
+                });
+                if (next !== line) { lines[i] = next; rewritten++; }
+                continue;
+            }
+            const trimmed = line.trim();
+            if (!trimmed) { continue; }
+            const abs = resolve(trimmed);
+            if (abs !== trimmed) { lines[i] = abs; rewritten++; }
+        }
+        if (rewritten === 0) { return textStr; }// identity for the all-absolute case Twitch serves today
+        console.log('[AD DEBUG] Backup playlist had ' + rewritten + ' relative URI(s) — resolved against the backup\'s own base, which the player would otherwise have resolved against the primary request');
+        return lines.join('\n');
+    }
     function getStreamUrlForResolution(encodingsM3u8, resolutionInfo) {
+        // Variant with no RESOLUTION (e.g. audio_only): never in streamInfo.Urls, so undefined arrives here.
+        if (!resolutionInfo || typeof resolutionInfo.Resolution !== 'string') { return null; }
         const encodingsLines = encodingsM3u8.split(/\r?\n/);
         const [targetWidth, targetHeight] = resolutionInfo.Resolution.split('x').map(Number);
         let matchedResolutionUrl = null;
@@ -1088,9 +1332,12 @@
                 }
             }
         };
-        return gqlRequest(body);
+        // Whether to send the request without the viewer's headers. gqlRequest used to read
+        // playerType itself, which is not in its scope: #210 (2026-05-14) dropped the parameter
+        // as unused, and every backup token request has thrown a ReferenceError since.
+        return gqlRequest(body, playerType !== realPlayerType);
     }
-    function gqlRequest(body) {
+    function gqlRequest(body, anonymousRequest = false) {
         if (!gql_device_id) {
             gql_device_id = '';
             const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -1104,7 +1351,7 @@
             'Authorization': AuthorizationHeader,
             ...(ClientIntegrityHeader && {'Client-Integrity': ClientIntegrityHeader})
         };
-        if (playerType.includes('-ALT')) {
+        if (anonymousRequest) {
             headers = {
                 'Client-Id': CLIENT_ID,
                 'X-Device-Id': gql_device_id
@@ -1198,22 +1445,66 @@
         let hasLoggedHeaders = false;
         const realFetch = window.fetch;
         window.realFetch = realFetch;
+        // Cheap necessary-condition pre-filter, so the exact check below does not pay for a
+        // new URL() parse on every main-thread fetch on the page. Any URL whose origin is
+        // https://gql.twitch.tv must contain that host substring, so this cannot cause a false
+        // negative — but it MUST be case-insensitive: new URL() lowercases the host, so
+        // 'https://GQL.TWITCH.TV/gql' has the matching origin while the raw string does not
+        // contain the lowercase literal. A plain .includes() here silently stops capturing.
+        const gqlHostHint = /gql\.twitch\.tv/i;
         window.fetch = maskAsNative(function(url, init) {
-            if (typeof url === 'string') {
-                if (url.includes('gql')) {
-                    let deviceId = init.headers['X-Device-Id'];
+            // Normalise every form fetch() accepts. Gating on `typeof url === 'string'` skipped
+            // fetch(new Request(...)) and fetch(new URL(...)) outright — no header capture, no
+            // playerType spoof, no CSAI tally — and Twitch may use either at any time.
+            const requestUrl = typeof url === 'string' ? url
+                : url instanceof URL ? url.href
+                : (typeof Request !== 'undefined' && url instanceof Request) ? url.url
+                : '';
+            let gqlUrl;
+            if (requestUrl && gqlHostHint.test(requestUrl)) {
+                try { gqlUrl = new URL(requestUrl, location.href); } catch {}
+            }
+            if (requestUrl) {
+                // Exact origin + path, not url.includes('gql'). That matched any URL carrying
+                // those three letters — /assets/gql-polyfill.js, ?ref=gql, another service's
+                // GraphQL endpoint — and on a match we capture Authorization / Client-Integrity
+                // and rewrite the body. A third-party request could therefore poison the
+                // credentials handed to the worker, whose token fetches would then fail and
+                // surface as "no backup found", nowhere near the cause. An embedded-credential
+                // URL (user:pass@) is rejected too: whatever that is, it is not Twitch's own
+                // request. Ported from xBandaku/TwitchAdSolutions.
+                if (gqlUrl && gqlUrl.origin === 'https://gql.twitch.tv' && gqlUrl.pathname === '/gql'
+                    && !gqlUrl.username && !gqlUrl.password) {
+                    // Read through the Headers API rather than indexing init.headers as a plain
+                    // object. init.headers may be a Headers instance, or the headers may live on
+                    // a Request, and ['X-Device-Id'] silently reads undefined there — we would
+                    // capture nothing and every backup token fetch would fail. It also tolerates
+                    // a missing init: `fetch(urlContaining_gql)` with no second argument used to
+                    // throw a TypeError out of this hook and kill the caller's own request.
+                    // Each header is read once into a local: Headers.get() normalises the name
+                    // per call, unlike the plain-object indexing this replaced, where repeated
+                    // access was free. Three reads per header was a mechanical-substitution
+                    // artefact, not a deliberate choice.
+                    let gqlHeaders;
+                    try {
+                        gqlHeaders = new Headers(init?.headers
+                            ?? ((typeof Request !== 'undefined' && url instanceof Request) ? url.headers : undefined));
+                    } catch { gqlHeaders = new Headers(); }
+                    let deviceId = gqlHeaders.get('X-Device-Id');
                     if (typeof deviceId !== 'string') {
-                        deviceId = init.headers['Device-ID'];
+                        deviceId = gqlHeaders.get('Device-ID');
                     }
                     if (typeof deviceId === 'string' && gql_device_id != deviceId) {
                         gql_device_id = deviceId;
                         postTwitchWorkerMessage('UboUpdateDeviceId', gql_device_id);
                     }
-                    if (typeof init.headers['Client-Integrity'] === 'string' && init.headers['Client-Integrity'] !== ClientIntegrityHeader) {
-                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = init.headers['Client-Integrity']);
+                    const clientIntegrityValue = gqlHeaders.get('Client-Integrity');
+                    if (typeof clientIntegrityValue === 'string' && clientIntegrityValue !== ClientIntegrityHeader) {
+                        postTwitchWorkerMessage('UpdateClientIntegrityHeader', ClientIntegrityHeader = clientIntegrityValue);
                     }
-                    if (typeof init.headers['Authorization'] === 'string' && init.headers['Authorization'] !== AuthorizationHeader) {
-                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = init.headers['Authorization']);
+                    const authorizationValue = gqlHeaders.get('Authorization');
+                    if (typeof authorizationValue === 'string' && authorizationValue !== AuthorizationHeader) {
+                        postTwitchWorkerMessage('UpdateAuthorizationHeader', AuthorizationHeader = authorizationValue);
                     }
                     if (!hasLoggedHeaders && gql_device_id && AuthorizationHeader) {
                         hasLoggedHeaders = true;
@@ -1223,9 +1514,19 @@
                     if (init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken') && init.body.includes('picture-by-picture')) {
                         init.body = '';
                     }
-                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
+                    // A Request's body does not live on init, and a Request's body cannot be
+                    // mutated in place — so a PlaybackAccessToken sent as fetch(new Request(...))
+                    // has its headers captured but its playerType left alone. Rebuilding the
+                    // Request to rewrite it would risk the body / duplex / stream semantics for a
+                    // form Twitch does not currently use, so this is documented, not handled.
+                    if (OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE && init && typeof init.body === 'string' && init.body.includes('PlaybackAccessToken')) {
                         let replacedPlayerType = '';
-                        const newBody = JSON.parse(init.body);
+                        // A body that names PlaybackAccessToken but is not JSON used to throw out of this
+                        // hook and fail Twitch's own request. Fall through instead, as strip does: a null
+                        // body rewrites nothing, and the request goes out unchanged. Not an early return,
+                        // so the CSAI counter and anything else below still run.
+                        let newBody = null;
+                        try { newBody = JSON.parse(init.body); } catch {}
                         if (Array.isArray(newBody)) {
                             for (let i = 0; i < newBody.length; i++) {
                                 if (newBody[i]?.variables?.playerType && newBody[i]?.variables?.playerType !== OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE) {
@@ -1245,8 +1546,9 @@
                         }
                     }
                 }
-                if (url.includes('edge.ads.twitch.tv')) {
-                    const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+                const csaiUrl = csaiAdRequestUrl(requestUrl);
+                if (csaiUrl) {
+                    const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
                     if (!loggedCsaiTypes.has(csaiType)) {
                         loggedCsaiTypes.add(csaiType);
                         console.log('[AD DEBUG] CSAI ad request detected — type: ' + csaiType + ' (client-side ad insertion, not blockable via m3u8)');
@@ -1274,7 +1576,8 @@
                     twitchPlayerAndState = getPlayerAndState();
                 }
                 const isLive = twitchPlayerAndState?.state?.props?.content?.type === 'live';
-                adBlockDiv.P.textContent = 'Blocking' + (data.isMidroll ? ' midroll' : '') + ' ads' + (data.isStrippingAdSegments ? ' (stripping)' : '') + (data.activeBackupPlayerType ? ' (' + data.activeBackupPlayerType + ')' : '');
+                const bannerText = 'Blocking' + (data.isMidroll ? ' midroll' : '') + ' ads' + (data.isStrippingAdSegments ? ' (stripping)' : '') + (data.activeBackupPlayerType ? ' (' + data.activeBackupPlayerType + ')' : '');
+                if (adBlockDiv.P.textContent !== bannerText) { adBlockDiv.P.textContent = bannerText; }
                 adBlockDiv.style.display = data.hasAds && isLive ? 'block' : 'none';
             }
         }
@@ -1425,7 +1728,7 @@
                 localStorage.setItem(lsKeyMuted, JSON.stringify({default:player.core.state.muted}));
                 localStorage.setItem(lsKeyVolume, player.core.state.volume);
             }
-            if (player?.core?.state?.quality?.group) {
+            if (player?.core?.state?.quality?.group && isFixedQualityPreference(currentQualityLS)) {
                 localStorage.setItem(lsKeyQuality, JSON.stringify({default:player.core.state.quality.group}));
             }
         } catch {}
@@ -1492,6 +1795,55 @@
             }, 3000);
         }
     }
+    // Real document visibility, independent of document.hidden. FFZ redefines that getter on the
+    // document instance (issue #245), and when it lies every visibility-gated path in this script
+    // silently takes the wrong branch: the tab-focus handler resumed user-paused videos, the
+    // hidden-tab poll backoff never engaged, and in the testing scripts the whole background-resume
+    // guard (#255) became unreachable. One reader for all of them, so that cannot drift apart.
+    // The native getter is read from Document.prototype, which an instance-level override cannot
+    // shadow, whatever load order we got. document.__lookupGetter__('hidden') is deliberately NOT
+    // the primary: it walks from the instance upwards, so it returns the override itself unless it
+    // was captured before that override was installed — against a third-party extension, a coin
+    // flip. The reporter's own fix on the FFZ side (FrankerFaceZ/FrankerFaceZ#1855) was never
+    // applied, so the robustness has to be ours.
+    // Main scope only — never reference this from a function serialized into the worker blob.
+    // Whether the saved video-quality preference names a fixed quality, the case where the reload pins the playing
+    // rendition so it survives the reload. Under Auto Twitch saves {"default":"auto"}, and overwriting that with the
+    // rendition Auto had picked left the reloaded player pinned there for the rest of the session (#342). A missing
+    // or unreadable value is not fixed either. TTV-AB keeps Auto the same way. Main scope; never throws.
+    function isFixedQualityPreference(raw) {
+        try {
+            if (typeof raw !== 'string' || !raw) { return false; }
+            const parsed = JSON.parse(raw);
+            const group = parsed && typeof parsed === 'object' ? parsed.default : parsed;
+            return typeof group === 'string' && group.trim() !== '' && group.trim().toLowerCase() !== 'auto';
+        } catch {
+            return false;
+        }
+    }
+    function isDocumentHidden() {
+        if (isDocumentHidden.read === undefined) {
+            isDocumentHidden.read = null;
+            try {
+                const proto = typeof Document !== 'undefined' && Document.prototype;
+                const desc = proto && Object.getOwnPropertyDescriptor(proto, 'hidden');
+                const wdesc = proto && Object.getOwnPropertyDescriptor(proto, 'webkitHidden');
+                const g = (desc && desc.get) || (document.__lookupGetter__ && document.__lookupGetter__('hidden'));
+                const wg = (wdesc && wdesc.get) || (document.__lookupGetter__ && document.__lookupGetter__('webkitHidden'));
+                if (g || wg) {
+                    isDocumentHidden.read = function() {
+                        if (g && g.call(document) === true) { return true; }
+                        if (wg && wg.call(document) === true) { return true; }
+                        return false;
+                    };
+                }
+            } catch {}
+        }
+        if (isDocumentHidden.read) {
+            try { return isDocumentHidden.read(); } catch {}
+        }
+        return typeof document !== 'undefined' && !!document.hidden;
+    }
     function onContentLoaded() {
         if (document.getElementById('seventv-extension')) {
             console.log('[AD DEBUG] Warning: 7TV extension detected — may cause black screen or buffering issues. If you experience problems, try disabling 7TV.');
@@ -1502,15 +1854,32 @@
         // extensions that key off real visibility (e.g. BetterTTV "Mute Invisible Player").
         // Resume-on-focus alone is enough to keep playback alive across hidden→visible
         // transitions during ads. Sync'd with TTV-AB v6.5.0.
-        let wasVideoPlaying = true;
+        // Starts false, and a resume additionally requires having SEEN the tab go hidden. The old
+        // `true` default meant a tab that was already hidden when the script loaded — or any
+        // session where the hidden branch was skipped — would resume a paused video it had never
+        // observed playing. Belt and braces with the reader above: if visibility is unreadable for
+        // any reason, nothing is resumed rather than everything.
+        let sawHidden = false;
+        let wasVideoPlaying = false;
         const visibilityChange = () => {
             const videos = document.getElementsByTagName('video');
             if (videos.length === 0) return;
-            if (document.hidden) {
+            if (isDocumentHidden()) {
+                sawHidden = true;
                 wasVideoPlaying = !videos[0].paused && !videos[0].ended;
                 return;
             }
-            if (wasVideoPlaying && !videos[0].ended && videos[0].paused) {
+            // No never-played escape hatch here. v68.5.25 let a confirmed-empty `played` range
+            // stand in for sawHidden, to keep background-tab autoplay working on a tab that
+            // loaded hidden and so never produced a transition to observe. That premise — "a
+            // video that has not rendered a frame cannot be one the user paused" — is false in
+            // this codebase: setSrc({isNewMediaPlayerInstance:true}) replaces the <video> element
+            // on every hard reload, and FFZ's audio compressor replaces it on every player.load()
+            // (FrankerFaceZ/FrankerFaceZ#1855). A fresh element always has an empty played range,
+            // so the escape hatch resumed user-paused videos after any reload — #245 again, from
+            // our own code. Evidence of having seen this tab go hidden while playing is the only
+            // sound licence for a resume.
+            if (sawHidden && wasVideoPlaying && !videos[0].ended && videos[0].paused) {
                 videos[0].play()?.catch?.(() => {});
             }
         };
@@ -1525,23 +1894,63 @@
                 'persistenceEnabled',// Mini Player
             ];
             const cachedValues = new Map();
+            // What real storage held for each key when this tab last synced it (vaft 68.5.62). getItem
+            // serves the cache and only setItem used to update it, so a same-tab write around setItem
+            // was invisible: FFZ's scroll-wheel volume saves with `localStorage.volume = x`, so a reload
+            // restored the stale cached volume and the 3000ms restore wrote it back over FFZ's value.
+            // Real storage differing from this snapshot means such a write happened, and getItem adopts
+            // it. Other tabs fire a `storage` event, which updates the snapshot without adopting, so
+            // this tab stays isolated from them exactly as before.
+            const syncedRealValues = new Map();
+            const loggedBypassKeys = new Set();// once per key per page: confirms the bypass in a field log
             for (let i = 0; i < keysToCache.length; i++) {
-                cachedValues.set(keysToCache[i], localStorage.getItem(keysToCache[i]));
+                const initial = localStorage.getItem(keysToCache[i]);
+                cachedValues.set(keysToCache[i], initial);
+                syncedRealValues.set(keysToCache[i], initial);
             }
             const realSetItem = localStorage.setItem;
+            const realGetItem = localStorage.getItem;
             localStorage.setItem = maskAsNative(function(key, value) {
                 if (cachedValues.has(key)) {
                     cachedValues.set(key, value);
                 }
                 realSetItem.apply(this, arguments);
+                if (syncedRealValues.has(key)) {
+                    try { syncedRealValues.set(key, realGetItem.call(this, key)); } catch {}
+                }
             }, 'setItem');
-            const realGetItem = localStorage.getItem;
             localStorage.getItem = maskAsNative(function(key) {
                 if (cachedValues.has(key)) {
+                    try {
+                        const real = realGetItem.call(this, key);
+                        if (real !== syncedRealValues.get(key)) {
+                            syncedRealValues.set(key, real);
+                            cachedValues.set(key, real);
+                            if (!loggedBypassKeys.has(key)) {
+                                loggedBypassKeys.add(key);
+                                console.log('[AD DEBUG] Player setting "' + key + '" was changed without setItem (e.g. FFZ scroll-wheel volume) — using the new value');
+                            }
+                        }
+                    } catch {}
                     return cachedValues.get(key);
                 }
                 return realGetItem.apply(this, arguments);
             }, 'getItem');
+            window.addEventListener('storage', (e) => {
+                try {
+                    if (e.storageArea && e.storageArea !== localStorage) {
+                        return;
+                    }
+                    if (e.key === null) {
+                        // clear() in another tab: re-snapshot everything, still without adopting.
+                        for (const k of syncedRealValues.keys()) {
+                            syncedRealValues.set(k, realGetItem.call(localStorage, k));
+                        }
+                    } else if (syncedRealValues.has(e.key)) {
+                        syncedRealValues.set(e.key, e.newValue);
+                    }
+                } catch {}
+            });
             if (localStorage.getItem === realGetItem) {
                 // These hooks are useful to preserve player state on player reload
                 // Firefox doesn't allow hooking of localStorage functions but chrome does
@@ -1562,6 +1971,16 @@
         const lsPlayerType = localStorage.getItem('twitchAdSolutions_playerType');
         if (lsPlayerType !== null) {
             OPT_FORCE_ACCESS_TOKEN_PLAYER_TYPE = lsPlayerType;
+        }
+        // A way back to stripping only, the behaviour from 2026-05-14 until backups were repaired in
+        // 1.105, for anyone the working backup search causes trouble. Exact string; anything else
+        // is reported rather than silently ignored.
+        const lsDisableBackup = localStorage.getItem('twitchAdSolutions_disableBackupSearch');
+        if (lsDisableBackup === 'true') {
+            DisableBackupSearch = true;
+            console.log('[AD DEBUG] Backup search disabled via localStorage — ads are stripped only, no backup stream');
+        } else if (lsDisableBackup !== null) {
+            console.log('[AD DEBUG] twitchAdSolutions_disableBackupSearch is ' + JSON.stringify(lsDisableBackup) + ' — only \'true\' turns it on, so the backup search stays on');
         }
         const lsPinBackup = localStorage.getItem('twitchAdSolutions_pinBackupPlayerType');
         if (lsPinBackup !== null) {
@@ -1587,8 +2006,9 @@
     hookFetch();
     const realXHROpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
-        if (typeof url === 'string' && url.includes('edge.ads.twitch.tv')) {
-            const csaiType = url.includes('bp=midroll') ? 'midroll' : url.includes('bp=preroll') ? 'preroll' : 'unknown';
+        const csaiUrl = csaiAdRequestUrl(url);
+        if (csaiUrl) {
+            const csaiType = csaiUrl.includes('bp=midroll') ? 'midroll' : csaiUrl.includes('bp=preroll') ? 'preroll' : 'unknown';
             const xhrKey = csaiType + '-xhr';
             if (!loggedCsaiTypes.has(xhrKey)) {
                 loggedCsaiTypes.add(xhrKey);
