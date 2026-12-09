@@ -8,6 +8,14 @@
         "resourcePath": "ampconsent-reject-unblock.js"
     },
     {
+        "name": "appconsent-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "appconsent-reject.js"
+    },
+    {
         "name": "async-sugarcoat-04394153a7ce417b88e3fe1790a4e6a269bfebe5.js",
         "aliases": [],
         "kind": {
@@ -102,6 +110,46 @@
             "mime": "application/javascript"
         },
         "resourcePath": "brave-yt-sabr-fix.js"
+    },
+    {
+        "name": "chcookieconsent-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "chcookieconsent-reject.js"
+    },
+    {
+        "name": "civic-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "civic-reject-unblock.js"
+    },
+    {
+        "name": "consentmanager-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "consentmanager-reject-unblock.js"
+    },
+    {
+        "name": "cookieyes-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieyes-reject-unblock.js"
+    },
+    {
+        "name": "cookiez-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiez-reject-unblock.js"
     },
     {
         "name": "de-amp.js",
@@ -230,6 +278,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "trusted_types.js"
+    },
+    {
+        "name": "usercentrics-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "usercentrics-reject.js"
     },
     {
         "name": "vaft-ublock-origin.js",
