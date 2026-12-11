@@ -1,4 +1,13 @@
 (async _ => {
+  // Only the top-level page needs this. YouTube also creates a hidden
+  // <iframe sandbox="allow-same-origin"> (no allow-scripts); the interval below
+  // would be registered there but can never run, and Chromium logs "Blocked
+  // script execution in 'about:blank'" on every tick.
+  // https://github.com/brave/brave-browser/issues/61804
+  if (window !== window.top) {
+    return
+  }
+
   if (self.cookieStore === undefined) {
     // Do nothing on iOS. The problem doesn't exist there, and the
     // solution wouldn't work anyway
