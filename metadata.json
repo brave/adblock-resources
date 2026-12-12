@@ -128,12 +128,28 @@
         "resourcePath": "civic-reject-unblock.js"
     },
     {
+        "name": "complianz-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "complianz-reject.js"
+    },
+    {
         "name": "consentmanager-reject-unblock.js",
         "aliases": [],
         "kind": {
             "mime": "application/javascript"
         },
         "resourcePath": "consentmanager-reject-unblock.js"
+    },
+    {
+        "name": "cookielawinfo-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookielawinfo-reject.js"
     },
     {
         "name": "cookieyes-reject-unblock.js",
@@ -310,6 +326,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "webtoffee-reject-unblock.js"
+    },
+    {
+        "name": "webtoffee-wcc-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "webtoffee-wcc-reject-unblock.js"
     },
     {
         "name": "zdconsent-accept.js",
