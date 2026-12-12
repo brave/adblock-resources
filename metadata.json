@@ -8,6 +8,14 @@
         "resourcePath": "ampconsent-reject-unblock.js"
     },
     {
+        "name": "appconsent-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "appconsent-accept.js"
+    },
+    {
         "name": "appconsent-reject.js",
         "aliases": [],
         "kind": {
