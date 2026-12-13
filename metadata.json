@@ -208,6 +208,14 @@
         "resourcePath": "de-amp.js"
     },
     {
+        "name": "didomi-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "didomi-accept.js"
+    },
+    {
         "name": "didomi-reject.js",
         "aliases": [],
         "kind": {
