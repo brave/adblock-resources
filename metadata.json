@@ -152,6 +152,14 @@
         "resourcePath": "consentmanager-reject-unblock.js"
     },
     {
+        "name": "cookiebot-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiebot-reject.js"
+    },
+    {
         "name": "cookielawinfo-reject.js",
         "aliases": [],
         "kind": {
@@ -160,12 +168,28 @@
         "resourcePath": "cookielawinfo-reject.js"
     },
     {
+        "name": "cookiescript-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiescript-reject.js"
+    },
+    {
         "name": "cookieyes-reject-unblock.js",
         "aliases": [],
         "kind": {
             "mime": "application/javascript"
         },
         "resourcePath": "cookieyes-reject-unblock.js"
+    },
+    {
+        "name": "cookieyes-wp-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieyes-wp-reject.js"
     },
     {
         "name": "cookiez-reject-unblock.js",
@@ -222,6 +246,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "ketch-reject-unblock.js"
+    },
+    {
+        "name": "onetrust-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "onetrust-accept.js"
     },
     {
         "name": "onetrust-reject-unblock.js",
