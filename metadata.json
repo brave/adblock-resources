@@ -120,6 +120,14 @@
         "resourcePath": "brave-yt-sabr-fix.js"
     },
     {
+        "name": "chcookieconsent-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "chcookieconsent-reject-unblock.js"
+    },
+    {
         "name": "chcookieconsent-reject.js",
         "aliases": [],
         "kind": {
@@ -160,12 +168,28 @@
         "resourcePath": "cookiebot-reject.js"
     },
     {
+        "name": "cookieinformation-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieinformation-reject-unblock.js"
+    },
+    {
         "name": "cookielawinfo-reject.js",
         "aliases": [],
         "kind": {
             "mime": "application/javascript"
         },
         "resourcePath": "cookielawinfo-reject.js"
+    },
+    {
+        "name": "cookiescript-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiescript-reject-unblock.js"
     },
     {
         "name": "cookiescript-reject.js",
@@ -182,6 +206,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "cookieyes-reject-unblock.js"
+    },
+    {
+        "name": "cookieyes-wp-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieyes-wp-reject-unblock.js"
     },
     {
         "name": "cookieyes-wp-reject.js",
