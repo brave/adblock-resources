@@ -168,6 +168,22 @@
         "resourcePath": "cookiebot-reject.js"
     },
     {
+        "name": "cookieconsent-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieconsent-reject-unblock.js"
+    },
+    {
+        "name": "cookieconsent-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookieconsent-reject.js"
+    },
+    {
         "name": "cookieinformation-reject-unblock.js",
         "aliases": [],
         "kind": {
