@@ -152,6 +152,14 @@
         "resourcePath": "complianz-reject.js"
     },
     {
+        "name": "consently-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "consently-reject-unblock.js"
+    },
+    {
         "name": "consentmanager-reject-unblock.js",
         "aliases": [],
         "kind": {
@@ -184,6 +192,14 @@
         "resourcePath": "cookieconsent-reject.js"
     },
     {
+        "name": "cookiefirst-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiefirst-reject-unblock.js"
+    },
+    {
         "name": "cookieinformation-reject-unblock.js",
         "aliases": [],
         "kind": {
@@ -214,6 +230,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "cookiescript-reject.js"
+    },
+    {
+        "name": "cookietractor-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookietractor-reject.js"
     },
     {
         "name": "cookieyes-reject-unblock.js",
@@ -382,6 +406,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "transcend-reject.js"
+    },
+    {
+        "name": "trustarc-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "trustarc-reject.js"
     },
     {
         "name": "trusted_types.js",
