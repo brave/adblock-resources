@@ -344,6 +344,14 @@
         "resourcePath": "onetrust-reject-unblock.js"
     },
     {
+        "name": "opencmp-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "opencmp-reject.js"
+    },
+    {
         "name": "osano-reject.js",
         "aliases": [],
         "kind": {
@@ -358,6 +366,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "pubtech-reject.js"
+    },
+    {
+        "name": "rcs-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "rcs-reject.js"
     },
     {
         "name": "securiti-reject.js",
@@ -422,6 +438,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "trusted_types.js"
+    },
+    {
+        "name": "usercentrics-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "usercentrics-reject-unblock.js"
     },
     {
         "name": "usercentrics-reject.js",
