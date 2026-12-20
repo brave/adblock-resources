@@ -168,6 +168,14 @@
         "resourcePath": "consentmanager-reject-unblock.js"
     },
     {
+        "name": "cookiebot-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "cookiebot-reject-unblock.js"
+    },
+    {
         "name": "cookiebot-reject.js",
         "aliases": [],
         "kind": {
@@ -384,6 +392,22 @@
         "resourcePath": "securiti-reject.js"
     },
     {
+        "name": "sirdata-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "sirdata-reject-unblock.js"
+    },
+    {
+        "name": "sirdata-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "sirdata-reject.js"
+    },
+    {
         "name": "sourcepoint-reject.js",
         "aliases": [],
         "kind": {
@@ -430,6 +454,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "trustarc-reject.js"
+    },
+    {
+        "name": "trustcommander-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "trustcommander-reject.js"
     },
     {
         "name": "trusted_types.js",
