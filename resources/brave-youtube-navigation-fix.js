@@ -5,7 +5,7 @@
   window.performance.now = function () {
     let current = origPerfNow.apply(this);
     if (current <= previous) {
-      current = previous + Number.EPSILON * 100000;
+      current = previous > 0 ? previous * (1 + Number.EPSILON) : Number.EPSILON;
     }
 
     return previous = current;

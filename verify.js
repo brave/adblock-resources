@@ -100,3 +100,17 @@ test('dist/resources.json is up to date', t => {
     const generated = readResources()
     assert.deepStrictEqual(committed, generated, 'dist/resources.json is out of date - run "pnpm build"')
 })
+
+test('brave-youtube-navigation-fix keeps performance.now() strictly monotonic', t => {
+    const script = fs.readFileSync('resources/brave-youtube-navigation-fix.js', 'utf8')
+    for (const startMs of [0, 1000, 263000, 86400000]) {
+        const fakeWindow = { performance: { now: () => startMs } }
+        new Function('window', script)(fakeWindow)
+        let prev = fakeWindow.performance.now()
+        for (let i = 0; i < 100; i++) {
+            const next = fakeWindow.performance.now()
+            assert.ok(next > prev, `expected strictly increasing value at ${startMs}ms (got ${next} <= ${prev})`)
+            prev = next
+        }
+    }
+})
