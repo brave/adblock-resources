@@ -496,6 +496,14 @@
         "resourcePath": "trusted_types.js"
     },
     {
+        "name": "usercentrics-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "usercentrics-accept.js"
+    },
+    {
         "name": "usercentrics-reject-unblock.js",
         "aliases": [],
         "kind": {
