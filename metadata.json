@@ -144,6 +144,22 @@
         "resourcePath": "civic-reject-unblock.js"
     },
     {
+        "name": "clickio-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "clickio-accept.js"
+    },
+    {
+        "name": "clickio-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "clickio-reject.js"
+    },
+    {
         "name": "complianz-reject-unblock.js",
         "aliases": [],
         "kind": {
@@ -478,6 +494,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "trusted_types.js"
+    },
+    {
+        "name": "usercentrics-accept.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "usercentrics-accept.js"
     },
     {
         "name": "usercentrics-reject-unblock.js",
