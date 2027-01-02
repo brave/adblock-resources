@@ -360,6 +360,22 @@
         "resourcePath": "ketch-reject-unblock.js"
     },
     {
+        "name": "lmdconsent-reject-unblock.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "lmdconsent-reject-unblock.js"
+    },
+    {
+        "name": "lmdconsent-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "lmdconsent-reject.js"
+    },
+    {
         "name": "onetrust-accept.js",
         "aliases": [],
         "kind": {
@@ -390,6 +406,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "osano-reject.js"
+    },
+    {
+        "name": "pdprivacy-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "pdprivacy-reject.js"
     },
     {
         "name": "pubtech-reject.js",
@@ -494,6 +518,14 @@
             "mime": "application/javascript"
         },
         "resourcePath": "trusted_types.js"
+    },
+    {
+        "name": "uimconsent-reject.js",
+        "aliases": [],
+        "kind": {
+            "mime": "application/javascript"
+        },
+        "resourcePath": "uimconsent-reject.js"
     },
     {
         "name": "usercentrics-accept.js",
